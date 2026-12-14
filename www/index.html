@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Kamera Stamp</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#000;color:#fff;font:15px system-ui,sans-serif;overflow:hidden}
+body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{display:flex;gap:8px;padding:10px}
+input{flex:1;min-width:0;background:#1c2226;color:#fff;border:1px solid #47535a;border-radius:6px;padding:10px}
+main{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
+canvas{max-width:100%;max-height:100%}
+#st{text-align:center;padding:6px;color:#ffc400;min-height:30px}
+footer{display:flex;justify-content:space-between;align-items:center;padding:8px 24px 16px}
+footer button{width:76px;height:44px;background:#1c2226;color:#fff;border:0;border-radius:6px}
+footer #shot{width:72px;height:72px;border-radius:50%;background:#ffc400;border:5px solid #fff}
+#shot:disabled{opacity:.4}
+</style>
+</head>
+<body>
+<header><input id="note" placeholder="Keterangan (mis. Area Produksi)" aria-label="Keterangan"></header>
+<main><canvas id="cv"></canvas></main>
+<div id="st">Menyiapkan kamera…</div>
+<footer>
+  <button id="flip">Balik</button>
+  <button id="shot" aria-label="Ambil foto" disabled></button>
+  <button id="gps">GPS ulang</button>
+</footer>
+<video id="v" playsinline muted hidden></video>
+<script>
+const $ = id => document.getElementById(id);
+const P = (window.Capacitor && Capacitor.Plugins) || {};
+const v = $('v'), cv = $('cv'), cx = cv.getContext('2d'), note = $('note');
+let pos = null, alamat = '', stream = null, facing = 'environment';
+let watchId = null, lastGeo = null, lastGeoT = 0;
+const status = t => $('st').textContent = t;
+
+try { note.value = localStorage.getItem('note') || ''; } catch (e) {}
+note.oninput = () => { try { localStorage.setItem('note', note.value); } catch (e) {} };
+
+async function startCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false
+    });
+    v.srcObject = stream;
+    await v.play();
+    $('shot').disabled = false;
+    status('');
+  } catch (e) {
+    $('shot').disabled = true;
+    status('Kamera gagal. Izinkan akses kamera di Pengaturan. (' + e.name + ')');
+  }
+}
+
+function onPos(p, err) {
+  if (err || !p) { status('GPS gagal. Aktifkan lokasi lalu tekan GPS ulang.'); return; }
+  pos = { latitude: p.coords.latitude, longitude: p.coords.longitude,
+          accuracy: p.coords.accuracy, time: Date.now() };
+  status('');
+  cariAlamat();
+}
+
+async function startGps() {
+  try {
+    const opt = { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 };
+    if (P.Geolocation) {
+      await P.Geolocation.requestPermissions();
+      if (watchId) await P.Geolocation.clearWatch({ id: watchId });
+      watchId = await P.Geolocation.watchPosition(opt, onPos);
+    } else {
+      navigator.geolocation.watchPosition(p => onPos(p), e => onPos(null, e), opt);
+    }
+  } catch (e) { onPos(null, e); }
+}
+
+// jarak perkiraan dalam meter
+const jarak = (a, b) => Math.hypot(a.latitude - b.latitude,
+  (a.longitude - b.longitude) * Math.cos(a.latitude * Math.PI / 180)) * 111320;
+
+async function cariAlamat() {
+  if (Date.now() - lastGeoT < 15000 || (lastGeo && alamat && jarak(pos, lastGeo) < 30)) return;
+  lastGeoT = Date.now();
+  const at = pos;
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&accept-language=id&lat=${at.latitude}&lon=${at.longitude}`);
+    if (!r.ok) return;
+    alamat = (await r.json()).display_name || '';
+    lastGeo = at;
+  } catch (e) {}
+}
+
+function wrap(text, max) {
+  const out = []; let line = '';
+  for (const w of text.split(' ')) {
+    const t = line ? line + ' ' + w : w;
+    if (line && cx.measureText(t).width > max) { out.push(line); line = w; } else line = t;
+  }
+  out.push(line);
+  return out;
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  const W = v.videoWidth, H = v.videoHeight;
+  if (!W) return;
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  cx.drawImage(v, 0, 0, W, H);
+  const u = Math.min(W, H) / 36, pad = u;
+  cx.font = `${u}px sans-serif`;
+  // alamat lama disembunyikan jika sudah pindah jauh
+  const segar = pos && lastGeo && jarak(pos, lastGeo) < 100;
+  const raw = [
+    note.value.trim(),
+    new Date().toLocaleString('id-ID', { dateStyle: 'full', timeStyle: 'medium' }),
+    pos ? `Lat ${pos.latitude.toFixed(6)}  Long ${pos.longitude.toFixed(6)}` : 'Mencari lokasi GPS…',
+    pos ? `Akurasi ±${Math.round(pos.accuracy)} m` + (Date.now() - pos.time > 30000 ? ' (lokasi terakhir)' : '') : '',
+    segar ? alamat : ''
+  ].filter(Boolean);
+  const lines = raw.flatMap(t => wrap(t, W - pad * 3));
+  const lh = u * 1.35, h = lines.length * lh + pad;
+  cx.fillStyle = 'rgba(0,0,0,.55)';
+  cx.fillRect(0, H - h, W, h);
+  cx.fillStyle = '#ffc400';
+  cx.fillRect(0, H - h, u * .35, h);
+  cx.fillStyle = '#fff';
+  cx.textBaseline = 'top';
+  lines.forEach((t, i) => cx.fillText(t, pad * 1.5, H - h + pad * .6 + i * lh));
+}
+
+async function albumId() {
+  const M = P.Media, name = 'KameraStamp';
+  const base = (await M.getAlbumsPath()).path;
+  const find = async () => (await M.getAlbums()).albums
+    .find(a => a.name === name && a.identifier.startsWith(base));
+  let a = await find();
+  if (!a) { await M.createAlbum({ name }); a = await find(); }
+  return a.identifier;
+}
+
+$('shot').onclick = async () => {
+  if (!pos && !window.confirmNoGps) {
+    window.confirmNoGps = true;
+    status('GPS belum terkunci. Tekan sekali lagi untuk tetap memotret.');
+    return;
+  }
+  window.confirmNoGps = false;
+  const data = cv.toDataURL('image/jpeg', .92), nama = 'stamp_' + Date.now();
+  $('shot').disabled = true;
+  try {
+    if (P.Media) {
+      await P.Media.savePhoto({ path: data, albumIdentifier: await albumId(), fileName: nama });
+    } else {
+      const a = document.createElement('a'); a.href = data; a.download = nama + '.jpg'; a.click();
+    }
+    status('Foto tersimpan di galeri, album KameraStamp');
+  } catch (e) { status('Gagal menyimpan: ' + e.message); }
+  $('shot').disabled = false;
+};
+$('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; startCamera(); };
+$('gps').onclick = () => { status('Mencari GPS…'); startGps(); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) startCamera(); });
+
+draw();
+startCamera().then(startGps);
+</script>
+</body>
+</html>

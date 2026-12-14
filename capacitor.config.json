@@ -1,0 +1,9 @@
+{
+  "appId": "com.techcorner.camstamp",
+  "appName": "Cam Stamp",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": true
+  }
+}
